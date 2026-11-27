@@ -37,7 +37,7 @@ from ..optimizers.adamw import AdamW
 from ..optimizers.hamilton_jacobi import HamiltonJacobi
 from ..regularizers import PerimeterTV, RegularizedFormulation
 from .heaviside import WangHeaviside
-from .initial import frozen_nodes, live_edge, perforated, target_corridor
+from .initial import extension_slots, frozen_nodes, live_edge, mirror_nodes, perforated, target_corridor
 from .mapping import NodalToElement
 from .reinit import ContourReinitializer
 from .update import LevelSetUpdate
@@ -85,6 +85,10 @@ class LevelSetConfig:
     #: It can only move inward.
     live_edge: bool = False
     edge_margin: float = 0.02
+    symmetric: bool = False
+    slot_extensions: bool = False
+    slot_start: float = 0.0
+    slot_half_width: float = 0.04
 
     # Hamilton-Jacobi: boundary move per update, in metres, decaying
     # geometrically to ``step_min``.
@@ -177,11 +181,21 @@ def build_levelset_problem(
             half_width = (target.band_elements + target.gap_elements) * unit + width
             frozen.append(target_corridor(mesh, selection, half_width))
     frozen = np.unique(np.concatenate(frozen))
+    void = np.zeros(0, dtype=int)
+    if levelset.slot_extensions:
+        void = np.unique(np.concatenate([
+            extension_slots(mesh, sel, levelset.slot_start, levelset.slot_half_width)
+            for sel in parts.selections
+        ]))
+        void = np.setdiff1d(void, frozen)
     update = LevelSetUpdate(
         inner=inner,
         reinit=ContourReinitializer(mesh),
         frozen=frozen,
         frozen_value=width,
+        frozen_void=void,
+        void_value=-width,
+        mirror=mirror_nodes(mesh) if levelset.symmetric else None,
         reinit_every=levelset.reinit_every,
     )
     if levelset.domain is not None:
@@ -201,7 +215,7 @@ def build_levelset_problem(
         analysis=analysis,
         optimizer=update,
         continuation=NoContinuation(),
-        convergence=WindowedConvergence(window=opt.window, tol=opt.tol),
+        convergence=WindowedConvergence(window=opt.window, tol=opt.tol, patience=opt.window),
         max_iterations=opt.max_iterations,
         verbose=verbose,
     )
